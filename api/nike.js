@@ -2,7 +2,14 @@
 // Usage : /api/nike?q=IQ5492-001   (ou un nom : /api/nike?q=air%20jordan%201%20mid)
 // Source : le flux produit utilisé par le site nike.com/ch (non officiel, peut changer ou bloquer).
 
-const FEED = "https://api.nike.com/discover/product_wall/v1/marketplace/CH/language/fr/consumerChannelId/d9a5bc42-4b9c-4976-858a-f159cf99c647";
+const CHANNEL = "d9a5bc42-4b9c-4976-858a-f159cf99c647";
+
+function feedUrl(q) {
+  const inner = "/product_feed/rollup_threads/v2?filter=marketplace(CH)&filter=language(fr)&filter=employeePrice(true)&searchTerms=" + encodeURIComponent(q) +
+    "&anchor=0&consumerChannelId=" + CHANNEL + "&count=12";
+  const anon = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  return "https://api.nike.com/cic/browse/v2?queryid=products&anonymousId=" + anon + "&country=ch&endpoint=" + encodeURIComponent(inner);
+}
 
 function collect(node, out, depth = 0) {
   if (!node || typeof node !== "object" || depth > 12) return;
@@ -27,8 +34,7 @@ module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "s-maxage=3600, stale-while-revalidate=86400");
   const q = String((req.query && req.query.q) || "").trim().slice(0, 80);
   if (q.length < 3) { res.status(400).json({ error: "Paramètre q manquant (nom ou code produit)." }); return; }
-  const path = "/ch/fr/w?q=" + encodeURIComponent(q) + "&vst=" + encodeURIComponent(q);
-  const url = FEED + "?path=" + encodeURIComponent(path) + "&queryType=SEARCH&query=" + encodeURIComponent(q) + "&anchor=0&count=12";
+  const url = feedUrl(q);
   try {
     const r = await fetch(url, { headers: { "user-agent": "Mozilla/5.0 (compatible; JordanVault/1.0)", accept: "application/json", "accept-language": "fr-CH" } });
     if (!r.ok) { res.status(502).json({ error: "Nike a répondu " + r.status + ". Le flux a peut-être changé ou bloqué la requête." }); return; }
