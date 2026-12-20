@@ -532,6 +532,7 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
   let touched = new Set(), analyzeCtl = null, delTimer = null, draftId = null, acquiring = false;
   let galList = [], importData = null, mk = null, mkCtl = null, history = [], histBusy = false, dupOk = null, remindOff = false;
   const wearLock = new Set(), tagTried = new Set();
+  let tagMade = ""; // date de fabrication lue sur l'étiquette (pour l'estimation, non enregistrée)
 
   const use = async (n) => { try { return window.claude && window.claude.use ? await window.claude.use(n) : null; } catch (e) { return null; } };
   const lsGet = () => { try { return localStorage.getItem(LS_KEY); } catch (e) { return null; } };
@@ -852,20 +853,27 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
 
   /* Prix du marché : estimation de Claude de mémoire (pas d'internet), toujours présentée comme telle. */
   const MK_PROMPT = (m) => 'Tu es expert du marché de la revente de sneakers en Europe (StockX, GOAT, Wethenew, Vinted). ' +
-    'Voici une paire : modèle "' + m.model + '", coloris "' + m.colorway + '", code produit "' + m.sku + '", pointure EU ' + m.size + '. ' +
-    'Tu ne peux PAS consulter internet : réponds uniquement de mémoire et sois honnête sur ton incertitude. ' +
-    'Réponds uniquement avec un objet JSON : {"retailCHF": number|null, "lowCHF": number|null, "highCHF": number|null, "confidence": "faible"|"moyenne"|"élevée", "note": string}. ' +
-    '"retailCHF" est le prix de sortie conseillé en Suisse (estimation, en francs suisses). "lowCHF" et "highCHF" délimitent la fourchette de prix de revente neuf en Europe, en francs suisses, arrondie à 5 près. ' +
+    'Voici une paire : modèle "' + m.model + '", coloris "' + m.colorway + '", code produit (lu sur l\'étiquette) "' + m.sku + '", pointure EU ' + m.size +
+    (m.year ? ", année de sortie " + m.year : "") + (m.made ? ", date de fabrication sur l'étiquette " + m.made : "") +
+    (m.retail ? ", prix de sortie indicatif CHF " + m.retail : "") + ", état : " + m.cond + (m.wears ? " (portée " + m.wears + " fois)" : "") + ". " +
+    'Tu ne peux PAS consulter internet : réponds uniquement de mémoire et sois honnête sur ton incertitude. Si le code produit est renseigné, appuie-toi sur lui plutôt que sur le nom. ' +
+    'Réponds uniquement avec un objet JSON : {"retailCHF": number|null, "lowCHF": number|null, "highCHF": number|null, "newLowCHF": number|null, "newHighCHF": number|null, "confidence": "faible"|"moyenne"|"élevée", "note": string}. ' +
+    '"retailCHF" est le prix de sortie conseillé en Suisse (estimation, en francs suisses). ' +
+    '"lowCHF" et "highCHF" délimitent la fourchette de prix de revente en Europe de CETTE paire dans l\'état indiqué (une paire portée ou usée vaut nettement moins que du neuf ; tiens compte de la pointure, courante ou rare). ' +
+    '"newLowCHF" et "newHighCHF" délimitent la fourchette pour la même paire neuve avec boîte. Tous ces montants sont en francs suisses, arrondis à 5 près. ' +
     'Mets null si tu ne connais pas la paire. "confidence" est "élevée" seulement si tu connais cette paire précisément. "note" fait une phrase courte en français.';
   function mkInput() {
-    return { model: $("#f-model").value.trim(), colorway: $("#f-colorway").value.trim(), sku: $("#f-sku").value.trim().toUpperCase(), size: $("#f-size").value.trim() };
+    return { model: $("#f-model").value.trim(), colorway: $("#f-colorway").value.trim(), sku: $("#f-sku").value.trim().toUpperCase(), size: $("#f-size").value.trim(),
+      year: $("#f-year").value.trim(), retail: $("#f-retail").value.trim(), cond: dlgWish ? "Neuve" : $("#f-cond").value, wears: dlgWish ? 0 : workWears, made: tagMade };
   }
   async function fetchMk(m, signal) {
     const r = await sample.json(MK_PROMPT(m), { modelTier: "default", cache: false, signal });
     const lo = Number(r && r.lowCHF), hi = Number(r && r.highCHF), rt = Number(r && r.retailCHF);
-    const okR = lo > 0 && hi >= lo && hi < 20000;
+    const nlo = Number(r && r.newLowCHF), nhi = Number(r && r.newHighCHF);
+    const okR = lo > 0 && hi >= lo && hi < 20000, okN = nlo > 0 && nhi >= nlo && nhi < 20000;
     return {
       low: okR ? Math.round(lo) : null, high: okR ? Math.round(hi) : null,
+      newLow: okN ? Math.round(nlo) : null, newHigh: okN ? Math.round(nhi) : null, cond: m.cond,
       conf: ["faible", "moyenne", "élevée"].includes(r && r.confidence) ? r.confidence : "faible",
       retail: rt > 0 && rt < 2000 ? Math.round(rt) : null,
       note: r && r.note ? String(r.note).slice(0, 300) : "", at: Date.now(),
@@ -882,11 +890,12 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
     const out = $("#mk-out");
     if (!mk) out.innerHTML = "Pas encore estimé.";
     else if (!mk.low) out.innerHTML = "Fourchette inconnue pour cette paire.";
-    else out.innerHTML = "<b>CHF " + fmtCHF(mk.low) + (mk.high !== mk.low ? " – " + fmtCHF(mk.high) : "") + "</b> · estimation, fiabilité " + esc(mk.conf) +
-      (mk.at ? " · " + fmtDate(mk.at) : "") + (mk.note ? "<br>" + esc(mk.note) : "") + "<br>De la mémoire de Claude, pas un prix en direct. Vérifier :";
+    else out.innerHTML = "<b>CHF " + fmtCHF(mk.low) + (mk.high !== mk.low ? " – " + fmtCHF(mk.high) : "") + "</b> · " + (mk.cond ? "état « " + esc(mk.cond) + " », " : "") + "estimation, fiabilité " + esc(mk.conf) +
+      (mk.at ? " · " + fmtDate(mk.at) : "") + (mk.newLow ? "<br>Même paire neuve avec boîte : CHF " + fmtCHF(mk.newLow) + (mk.newHigh !== mk.newLow ? " – " + fmtCHF(mk.newHigh) : "") : "") +
+      (mk.note ? "<br>" + esc(mk.note) : "") + "<br>De la mémoire de Claude, pas un prix en direct. Vérifier :";
     out.innerHTML += '<div class="lookup">' + mkLinks(mkInput()) + "</div>";
   }
-  $("#mkest").addEventListener("click", async () => {
+  async function runMk() {
     const m = mkInput(), btn = $("#mkest"), out = $("#mk-out");
     if (!m.model) { $("#f-model").focus(); return; }
     if (mkCtl) mkCtl.abort();
@@ -902,7 +911,8 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
       if (e && e.code === "cancelled") return;
       out.textContent = e && e.code === "not_granted" ? "Estimation refusée." : e && e.code === "rate_limited" ? "Trop de demandes. Réessaie dans un instant." : "L'estimation a échoué. Réessaie.";
     } finally { btn.disabled = false; }
-  });
+  }
+  $("#mkest").addEventListener("click", runMk);
 
   function openDialog(p, wish) {
     editing = p || null; dlgWish = p ? !!p.wish : !!wish; acquiring = false;
@@ -921,7 +931,7 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
       const el = $(id); el.classList.remove("auto");
       el.value = p && p[k] != null ? p[k] : (k === "cut" ? "high" : k === "cond" ? "Neuve" : "");
     });
-    dupOk = null;
+    dupOk = null; tagMade = "";
     mk = p && p.mkLow ? { low: p.mkLow, high: p.mkHigh || p.mkLow, conf: p.mkConf || "faible", at: p.mkAt || null, note: "" } : null;
     renderStrip(); renderWear(); refreshLookup(); renderMk();
     const st = $("#status"); st.className = "status";
@@ -964,7 +974,8 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
   /* Lecture de l'étiquette : Claude lit le code, la pointure et le modèle imprimés. Le coloris et le prix viennent de sa mémoire, pas d'internet. */
   const STYLE_RE = /^[A-Z0-9]{5,8}-[A-Z0-9]{3}$/;
   const TAG_PROMPT = 'Tu es expert en sneakers Nike et Air Jordan. Parmi les photos jointes, l\'une peut montrer l\'étiquette intérieure de la chaussure (languette ou doublure). ' +
-    'Réponds uniquement avec un objet JSON : {"tagFound": boolean, "tagModel": string|null, "styleCode": string|null, "sizeEU": number|null, "nickname": string|null, "nicknameSure": boolean, "year": number|null, "retailCHF": number|null}. ' +
+    'Réponds uniquement avec un objet JSON : {"tagFound": boolean, "tagModel": string|null, "styleCode": string|null, "sizeEU": number|null, "nickname": string|null, "nicknameSure": boolean, "year": number|null, "retailCHF": number|null, "madeDate": string|null}. ' +
+    '"madeDate" est la date de fabrication imprimée sur l\'étiquette, recopiée telle quelle (exemple 08/24/22), sinon null. ' +
     '"tagFound" est true seulement si une étiquette lisible est visible. "tagModel", "styleCode" (forme 555088-101 ou DZ5485-612) et "sizeEU" (pointure EUR imprimée) sont recopiés exactement depuis l\'étiquette ; si un caractère est illisible, mets null au lieu de deviner. ' +
     '"nickname" (nom du coloris, exemple Chicago), "year" et "retailCHF" (prix de vente conseillé d\'origine en Suisse, en francs suisses, estimation arrondie) viennent de ta mémoire à partir du code produit : mets null si tu n\'es pas sûr, et "nicknameSure" à true seulement si tu connais ce code avec certitude. Tu ne peux pas consulter internet.';
 
@@ -1025,9 +1036,12 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
       const rc = Number(r.retailCHF);
       if (rc > 0 && rc < 2000) fill("#f-retail", Math.round(rc));
       refreshLookup();
+      if (typeof r.madeDate === "string" && /^[0-9\/.\- ]{6,24}$/.test(r.madeDate.trim())) tagMade = r.madeDate.trim();
       st.className = "status ok";
       st.textContent = (okCode ? "Code " + code + " lu" : "Étiquette lue, code illisible") + (sz >= 30 && sz <= 52 ? ", pointure EU " + sz : "") +
         ". Le coloris, l'année et le prix de sortie viennent de la mémoire de Claude, pas d'une base en ligne : vérifie avec les liens ci-dessous." + (editing ? " Appuie sur Enregistrer pour garder les champs complétés." : "");
+      // Nouvelle information fiable (code, pointure, date) : l'estimation du marché est refaite avec l'état de la paire.
+      if (okCode && $("#f-model").value.trim()) runMk();
     } catch (e) {
       if (e && e.code === "cancelled") return;
       st.className = "status err";
@@ -1074,7 +1088,7 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
       try {
         btn.textContent = "Estimation du prix…";
         const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 12000);
-        try { mk = await fetchMk({ model, colorway: data.colorway, sku: data.sku, size: data.size == null ? "" : String(data.size) }, ctl.signal); } finally { clearTimeout(t); }
+        try { mk = await fetchMk(mkInput(), ctl.signal); } finally { clearTimeout(t); }
       } catch (e) { mk = null; }
       btn.textContent = "Enregistrement…";
     }
