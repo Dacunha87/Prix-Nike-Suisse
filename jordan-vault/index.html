@@ -531,7 +531,7 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
   let editing = null, dlgWish = false, photoList = [], origIds = [], workWears = 0, workLast = null;
   let touched = new Set(), analyzeCtl = null, delTimer = null, draftId = null, acquiring = false;
   let galList = [], importData = null, mk = null, mkCtl = null, history = [], histBusy = false, dupOk = null, remindOff = false;
-  const wearLock = new Set();
+  const wearLock = new Set(), tagTried = new Set();
 
   const use = async (n) => { try { return window.claude && window.claude.use ? await window.claude.use(n) : null; } catch (e) { return null; } };
   const lsGet = () => { try { return localStorage.getItem(LS_KEY); } catch (e) { return null; } };
@@ -930,6 +930,8 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
     $("#got").hidden = !(p && dlgWish);
     const del = $("#del"); del.hidden = !p; del.disabled = false; del.textContent = "Supprimer";
     dlg.showModal();
+    // Fiche existante avec photos mais sans code produit : on lit l'étiquette tout de suite (une fois par ouverture de l'app).
+    if (p && sample && photoList.length && !String(p.sku || "").trim() && !tagTried.has(p.id)) { tagTried.add(p.id); readTag(true); }
   }
   function closeDialog() { dlg.close(); }
   dlg.addEventListener("close", () => { if (analyzeCtl) analyzeCtl.abort(); if (mkCtl) mkCtl.abort(); clearTimeout(delTimer); });
@@ -986,12 +988,20 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
     try {
       const lim = await sample.limits().catch(() => null);
       const maxN = (lim && lim.images && lim.images.maxCount) || 4;
-      const blobs = [];
-      for (const en of photoList.slice(0, maxN)) blobs.push(en.blob || (await imgToBlob(en.url, 1200, 0.82)));
-      if (ctl.signal.aborted) return;
-      const r = await sample.json(TAG_PROMPT, { images: blobs, signal: ctl.signal, modelTier: "default" });
-      if (ctl.signal.aborted) return;
-      const code = r && typeof r.styleCode === "string" ? r.styleCode.trim().toUpperCase() : "";
+      const codeOf = (x) => (x && typeof x.styleCode === "string" ? x.styleCode.trim().toUpperCase() : "");
+      const found = (x) => !!(x && x.tagFound && (STYLE_RE.test(codeOf(x)) || (Number(x.sizeEU) >= 30 && Number(x.sizeEU) <= 52)));
+      // Toutes les photos sont lues, par paquets : l'étiquette peut être n'importe où dans la fiche.
+      let r = null;
+      for (let i = 0; i < photoList.length; i += maxN) {
+        const blobs = [];
+        for (const en of photoList.slice(i, i + maxN)) blobs.push(en.blob || (await imgToBlob(en.url, 1200, 0.82)));
+        if (ctl.signal.aborted) return;
+        const part = await sample.json(TAG_PROMPT, { images: blobs, signal: ctl.signal, modelTier: "default" });
+        if (ctl.signal.aborted) return;
+        if (!r) r = part;
+        if (found(part)) { r = part; break; }
+      }
+      const code = codeOf(r);
       const okCode = STYLE_RE.test(code);
       const sz = Number(r && r.sizeEU);
       if (!r || !r.tagFound || (!okCode && !(sz >= 30 && sz <= 52))) {
@@ -1004,7 +1014,9 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
         st.textContent = "Aucune étiquette lisible sur ces photos. Prends l'intérieur de la chaussure de plus près, bien éclairé.";
         return;
       }
-      const fill = (id, v) => { const el = $(id); if (v == null || v === "" || touched.has(id)) return; el.value = v; el.classList.add("auto"); };
+      // Fiche déjà enregistrée : on ne complète que les champs vides, jamais ce qui est déjà saisi.
+      const keep = !!editing;
+      const fill = (id, v) => { const el = $(id); if (v == null || v === "" || touched.has(id) || (keep && String(el.value).trim() !== "")) return; el.value = v; el.classList.add("auto"); };
       if (okCode) fill("#f-sku", code);
       if (r.tagModel) fill("#f-model", String(r.tagModel).slice(0, 120));
       if (sz >= 30 && sz <= 52) fill("#f-size", sz);
@@ -1015,7 +1027,7 @@ dialog[open] { animation: sheet-in .38s var(--ease); }
       refreshLookup();
       st.className = "status ok";
       st.textContent = (okCode ? "Code " + code + " lu" : "Étiquette lue, code illisible") + (sz >= 30 && sz <= 52 ? ", pointure EU " + sz : "") +
-        ". Le coloris et le prix de sortie viennent de la mémoire de Claude, pas d'une base en ligne : vérifie avec les liens ci-dessous.";
+        ". Le coloris, l'année et le prix de sortie viennent de la mémoire de Claude, pas d'une base en ligne : vérifie avec les liens ci-dessous." + (editing ? " Appuie sur Enregistrer pour garder les champs complétés." : "");
     } catch (e) {
       if (e && e.code === "cancelled") return;
       st.className = "status err";
